@@ -36,6 +36,9 @@ def main(argv: list[str] | None = None) -> None:
         train_main()
     elif cmd == "train-live":
         sys.argv = ["train", "--live", *rest]
+        from mjlab_microduck.research_baseline.glfw_backend import prefer_x11_glfw
+
+        prefer_x11_glfw()
         from mjlab_microduck.research_baseline.train import main as train_main
 
         train_main()

@@ -14,9 +14,12 @@ The research dashboard is a **read-only observer**:
    `mj_forward` for display only.
 3. The viewer never writes actions, never resets, and never steps the Warp
    environment.
+4. Camera motion and rendering run on the viewer thread, independent of PPO.
 
-Headless training is the default. Closing the dashboard window requests a
-stop; the trainer then saves a checkpoint.
+Headless training is the default. Closing the dashboard window during a live
+run requests a stop; the trainer then saves a checkpoint. After training
+completes, crashes, or is stopped, the viewer stays open on the last real
+snapshot until the window is closed.
 
 A currently running original `uv run train` process cannot be attached
 safely. Save or keep its checkpoint and resume with the research trainer.
@@ -24,57 +27,78 @@ safely. Save or keep its checkpoint and resume with the research trainer.
 ## Launch
 
 ```bash
-cd ~/Desktop/FIP/microduck_rl
-./scripts/research_baseline/train_live.sh --experiment A --task velstand \
-  --num-envs 8 --max-iterations 50 --display-envs 4 --seed 0
+cd /home/fast/Desktop/FIP/microduck_rl
+./scripts/research_baseline/train_live.sh --experiment B --task standup \
+  --num-envs 32 --display-envs 32 --max-iterations 10000 --seed 0
 ```
 
 `--live` is implied by `train-live`. `MUJOCO_GL=glfw` is set automatically
-when the dashboard is requested.
+when the dashboard is requested. If `--max-iterations` is omitted, normal
+training uses **10000**. `--smoke` still uses 5.
+
+The same command works with `--num-envs 70` or `--num-envs 100`. Visible
+ducks stay independent of the training count and are clamped only to the
+live environment count.
+
+The viewer uses the X11 GLFW library so the window has a title bar and a
+maximize button. It opens maximized. Press **M** to maximize again. Ducks
+are drawn on a compact visual grid; their physical training origins stay
+unchanged.
+
+The DuckLab launcher is:
+
+```bash
+./scripts/start_launcher.sh
+```
 
 ## Controls
 
-Native MuJoCo mouse: orbit, pan, scroll-zoom.
-
-| Key | Action |
+| Input | Action |
 |---|---|
-| F | front camera |
-| B | rear camera |
-| G | side camera |
-| T | top camera |
-| C | toggle follow selected robot |
-| Left / Right | select environment |
-| 1 / 4 / 8 | draw 1, 4, or 8 robots |
-| Q or Esc | stop training and save |
+| W / A / S / D | move camera forward / left / back / right |
+| Q / E | move camera down / up |
+| Shift | faster camera movement |
+| Mouse drag | rotate |
+| Scroll wheel | zoom |
+| Left click | select and follow that duck |
+| F | focus / close-up on the selected duck |
+| N / B | next / previous duck |
+| G | entire population view |
+| R | reset camera |
+| 1 | close-up mode |
+| 2 | third-person mode |
+| 3 | top-down mode |
+| 4 | population mode |
+| P | pause / resume training |
+| M | maximize the window |
+| Esc | stop training and save |
 
-The overlay shows iteration, transitions, FPS, elapsed time, ETA, GPU
-memory, height, tilt, standing hold, ALI, standing fraction, recoveries,
-falls, resets, and episode time.
+The overlay shows training status, selected duck ID, camera mode, iteration,
+transitions, FPS, elapsed time, ETA, GPU memory, height, tilt, standing hold,
+ALI, standing fraction, recoveries, falls, resets, and episode time.
+
+## Checkpoints and lifecycle
+
+Checkpoints are written every 250 iterations and again on graceful
+interruption. Unexpected crashes write `crash.log` in the run directory and
+record the reason in `ducklab/lifecycle.json`.
+
+Pause and resume from DuckLab send `SIGUSR1` / `SIGUSR2` to the live trainer.
+Stop sends `SIGINT`.
 
 ## Resume after interrupt
 
 ```bash
-./scripts/research_baseline/resume.sh logs/research_baseline/<run>/model_N.pt \
-  --experiment A --task velstand --num-envs 256 --max-iterations 100
+./scripts/research_baseline/resume.sh logs/rsl_rl/rb_B_standup/<run>/model_250.pt \
+  --experiment B --task standup --num-envs 32 --max-iterations 10000
 ```
 
 Resume continues the loaded iteration. It is not a warm start.
-
-## Verified smoke (2026-12-26)
-
-`train-live --experiment A --num-envs 8 --max-iterations 2 --display-envs 4`
-opened a GLFW window, ran two PPO iterations on the live Warp environments
-(about 76–96 steps/s with rendering), wrote `model_0.pt` / `model_1.pt` and
-`research_metrics.json`, and exited 0.
-
-Headless 64-env smokes ran at about 1100–1800 steps/s. Rendering is
-intentionally more expensive; keep `--num-envs` small when the dashboard is
-open.
 
 ## Limits
 
 - Extra robots are drawn as render-only geoms from copied `qpos`.
 - Reward components are printed in the trainer log every iteration; the
   overlay prioritizes the physical metrics.
-- Live mode calls `os._exit(0)` after a successful save because GLFW/CUDA
+- Live mode calls `os._exit(0)` after the viewer is closed because GLFW/CUDA
   teardown hung or aborted on this Wayland session after training finished.
