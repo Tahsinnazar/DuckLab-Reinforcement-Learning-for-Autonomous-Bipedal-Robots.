@@ -134,7 +134,7 @@ def make_experiment_cfgs(
     rl.run_name = rl.experiment_name
 
     timeout = ORIGINAL_FALLEN_TIMEOUT_S if fallen_timeout_s is None else float(fallen_timeout_s)
-    if recovery_mode:
+    if recovery_mode and fallen_timeout_s is None:
         timeout = RECOVERY_TIMEOUT_S
 
     if eval_mode or experiment in ("A", "F"):

@@ -1,309 +1,859 @@
-# Microduck RL
+<p align="center">
+  <img src="assets/banner/ducklab-banner.png" alt="DuckLab banner composed from a live Microduck population training screenshot" width="100%" />
+</p>
 
-<img width="2215" height="884" alt="image" src="https://github.com/user-attachments/assets/5db7cc83-b3ce-4f7c-83f0-0572a63baed7" />
+<h1 align="center">DuckLab — Reinforcement Learning for Autonomous Bipedal Robots</h1>
 
+<p align="center">
+  <strong>The Lazy Duck Problem: Investigating and Mitigating Behavioral Stagnation in Deep Reinforcement Learning</strong>
+</p>
 
-RL training environments for [Microduck](https://github.com/pollen-robotics/microduck) —
-a ~800 g, ~25 cm tall bipedal robot — built on
-[mjlab](https://github.com/mujocolab/mjlab) (MuJoCo Warp) with PPO.
-Policies are trained here at 50 Hz, exported to ONNX, and deployed on the real
-robot by the runtime in [pollen-robotics/microduck](https://github.com/pollen-robotics/microduck).
+<p align="center">
+  GPU-parallel PPO training, live MuJoCo observation, and independent physical metrics for the Microduck biped.
+</p>
 
-<!-- HERO VIDEO — real robot montage: walking, standup, roulade, roller skating.
-     Keep it short (~30 s) and real-robot-first: this is the "why should I care" shot. -->
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" />
+  <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-2.9.1-EE4C2C?logo=pytorch&logoColor=white" />
+  <img alt="MuJoCo" src="https://img.shields.io/badge/MuJoCo-Warp-0A7BBB" />
+  <img alt="CUDA" src="https://img.shields.io/badge/CUDA-GPU-76B900?logo=nvidia&logoColor=white" />
+  <img alt="PPO" src="https://img.shields.io/badge/PPO-rsl__rl-5C4EE5" />
+  <img alt="Linux" src="https://img.shields.io/badge/Linux-Ubuntu-FCC624?logo=linux&logoColor=black" />
+  <img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-blue" />
+</p>
 
-https://github.com/user-attachments/assets/50c3d537-8db2-4005-9d9c-3472faeec4d0
+<p align="center">
+  <a href="#overview">Overview</a> ·
+  <a href="#the-lazy-duck-problem">Lazy Duck Problem</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#execution">Run</a> ·
+  <a href="#experimental-results">Results</a> ·
+  <a href="#citation">Citation</a>
+</p>
 
-The repo encodes the full sim2real recipe: [BAM](https://github.com/Rhoban/bam)
-actuator physics, domain randomization, backlash simulation, and the
-reward-design lessons that made it work
-(see [AGENTS.md](AGENTS.md) for the distilled playbook).
+---
 
-## Quickstart
+## Table of contents
 
-Requires a CUDA GPU (training runs through MuJoCo Warp) and [uv](https://docs.astral.sh/uv/).
+- [Overview](#overview)
+- [Research motivation and objectives](#research-motivation-and-objectives)
+- [The Lazy Duck Problem](#the-lazy-duck-problem)
+- [Behavioral stagnation and reward exploitation](#behavioral-stagnation-and-reward-exploitation)
+- [Artificial Laziness Index](#artificial-laziness-index)
+- [Mathematical foundations](#mathematical-foundations)
+- [Original Microduck implementation](#original-microduck-implementation)
+- [Modifications and contributions](#modifications-and-contributions)
+- [Experimental versions](#experimental-versions)
+- [System architecture](#system-architecture)
+- [Neural network, observations, and actions](#neural-network-observations-and-actions)
+- [Rewards, termination, and skills](#rewards-termination-and-skills)
+- [GPU-parallel training and population controls](#gpu-parallel-training-and-population-controls)
+- [Live camera, launcher, and dashboard](#live-camera-launcher-and-dashboard)
+- [TensorBoard and Weights & Biases](#tensorboard-and-weights--biases)
+- [Hardware and optimization](#hardware-and-optimization)
+- [Installation](#installation)
+- [Execution](#execution)
+- [Experimental results](#experimental-results)
+- [Limitations](#limitations)
+- [Future research](#future-research)
+- [Project status](#project-status)
+- [References](#references)
+- [License and attribution](#license-and-attribution)
+- [Citation](#citation)
 
-> **On ARM boxes (DGX Spark / GB10, Jetson):** `uv sync` pulls ~2 GB of CUDA
-> wheels on first run and uv's default 30 s HTTP timeout can abort mid-download.
-> Export `UV_HTTP_TIMEOUT=600` for the first sync. 
+---
 
-```bash
-git clone https://github.com/pollen-robotics/microduck_rl
-cd microduck_rl
+## Overview
 
-# train the walking policy (uses your GPU; ~1-2 h for a usable gait at 4096 envs)
-uv run train Mjlab-Velocity-Flat-MicroDuck --env.scene.num-envs 4096
+DuckLab is a research workspace built on the open-source [Microduck RL](https://github.com/pollen-robotics/microduck_rl) training stack. Microduck is a ~800 g, ~25 cm bipedal robot with Dynamixel XL330 servos. Policies are trained in simulation with PPO, exported to ONNX, and intended for later deployment by the runtime in [pollen-robotics/microduck](https://github.com/pollen-robotics/microduck).
 
-# watch a trained policy in the viewer
-uv run play Mjlab-Velocity-Flat-MicroDuck --wandb-run-path <entity/project/run_id>
+This repository keeps the original physics, BAM actuators, observation layout, and task recipes. On top of that stack, DuckLab adds:
 
-# export to ONNX for deployment
-uv run scripts/export.py Mjlab-Velocity-Flat-MicroDuck --wandb-run-path <...>
-uv run publish --onnx output.onnx --repo <user>/microduck-<name> --kind episodic --duration-s 4.0   # share it (see "Publishing a policy")
+- a from-scratch research baseline with experiments A–F,
+- independent physical metrics that are **not** the training reward,
+- a read-only live MuJoCo viewer for the training process,
+- a local analytics dashboard and training launcher,
+- frozen experimental trees V1, V2, and V3.
 
-# drive the exported policy in CPU MuJoCo with the keyboard
-uv run scripts/infer_policy.py --walking output.onnx
-# macOS: MuJoCo's viewer must run under mjpython (ships with mujoco, already in the venv)
-uv run mjpython scripts/infer_policy.py --walking output.onnx
-```
+**Abstract.** Deep reinforcement learning can raise episode reward while the robot remains fallen, idle, or only briefly upright after a reset. DuckLab studies that gap on Microduck. The proposed Artificial Laziness Index (ALI) measures unsuccessful inactivity. Current logs show reward movement on several runs, while independent standing success on the longer from-scratch StandUp and VelStand runs remains near zero. Official pretrained policies still stand in evaluation. Reward improvement and physical skill are reported separately throughout this document.
 
-Resume from a checkpoint:
+<p align="center">
+  <img src="assets/screenshots/population-training.png" alt="Live population view of many Microduck robots during training" width="92%" />
+</p>
+<p align="center"><em>Live population viewer, 27 December 2026. Overlay: iteration 72/10000, height 0.067 m, tilt 66.7°, standing fraction 0.000, recoveries 0.</em></p>
 
-```bash
-uv run train Mjlab-Velocity-Flat-MicroDuck --env.scene.num-envs 4096 \
-    --agent.run-name resume --agent.load-checkpoint model_29999.pt --agent.resume True
-```
+---
 
-No GPU? Add `--hf-jobs` to any train command to run it on Hugging Face Jobs
-instead of locally (see [scripts/hf/README.md](scripts/hf/README.md)).
+## Research motivation and objectives
 
-## Tasks
+A biped that lies still can avoid action-rate, torque-rate, and impact costs. If the reward schedule pays little for recovery, inactivity can be a rational policy. That failure mode is easy to miss if the only curve being watched is mean reward.
 
-`uv run list-envs` prints the live registry. Flat/Rough variants exist where noted.
+Objectives of this workspace:
 
-<!-- SHOWCASE GRID — one short GIF per task family (sim or real), 3 per row.
-     Priority order if you only record a few: Velocity, VelStand (fall+recover),
-     Roulade, SitStand, Rollers/Swizzle, BallKick. -->
+1. Preserve the original Microduck training contract.
+2. Measure standing, falling, and recovery with physical tests independent of reward.
+3. Observe live PPO rollouts without stepping a second simulator.
+4. Compare original rewards with fast-reset, potential shaping, and inactivity treatments.
+5. Keep unsuccessful inactivity visible through ALI.
 
-| Task id | Terrain | Description |
-|---|---|---|
-| `Mjlab-Velocity-{Flat,Rough}-MicroDuck` | flat/rough | **The main task**: walking with velocity commands + head-pose commands |
-| `Mjlab-VelStand-{Flat,Rough}-MicroDuck` | flat/rough | Walking + fall recovery in one policy |
-| `Mjlab-StandUp-{Flat,Rough}-MicroDuck` | flat/rough | Stand up from face-down/face-up/sitting, then hold the stand + body-pose control |
-| `Mjlab-SitStand-{Flat,Rough}-MicroDuck` | flat/rough | Commanded sit ↔ stand in one policy, gently, head commandable |
-| `Mjlab-GroundPick-{Flat,Rough}-MicroDuck` | flat/rough | Crouch and touch the ground with the mouth tip, return to stand |
-| `Mjlab-BallKick-Flat-MicroDuck` | flat | Kick a 70 mm / 15 g ball forward (actor is ball-blind) |
-| `Mjlab-Roulade-Flat-MicroDuck` | flat | Forward roll over the head, land back on the feet |
-| `Mjlab-Velocity-Flat-MicroDuck-Rollers` | flat | Roller-skate velocity tracking (passive wheels under the feet) |
-| `Mjlab-Velocity-Swizzle-MicroDuck` | flat | Classic symmetric swizzle skating |
-| `Mjlab-RollerCrouch-Flat-MicroDuck` | flat | Crouch while gliding on rollers |
-| `Mjlab-RollerSlope-Flat-MicroDuck` | slope | Glide down slopes on rollers |
-| `Mjlab-RollerStandUp-Flat-MicroDuck` | flat | Stand up from the ground onto the wheels |
-| `Mjlab-Spin-Flat-MicroDuck` | flat | Fast spin in place on rollers |
+The research baseline treats the original VelStand and StandUp tasks as the scientific baseline. V1–V3 remain registered and frozen.
 
-At deployment the runtime hot-swaps these policies (walk / recover / trick)
-behind a shared 61-dimensional observation contract, so any of them can take
-over the robot at any moment. `scripts/infer_policy.py` rehearses exactly that:
+---
 
-```bash
-uv run scripts/infer_policy.py --walking walk.onnx --standing stand.onnx \
-    --sitstand sitstand.onnx --roulade roulade.onnx --new-cmd-obs
-```
+## The Lazy Duck Problem
 
-Keyboard-driven (velocity commands, `G` ground pick, `Y` sit/stand, `R` roulade,
-`K`/`L` kicks); `--debug`, `--save-csv`, `--record` support sim2real comparisons.
-The servos are simulated with the same BAM M6 models the policies are
-trained against (voltage control + load-dependent friction, via
-`bam.mujoco.MujocoController`), per joint as in training (see
-[Actuator model](#actuator-model)), and with training's command delay (position
-targets reach the servo model 3–6 physics steps, 15–30 ms, late; policies trained
-with it stand still without it — `--no-bam-delay` turns it off). `--vin` /
-`--vin-drop-gain` / `--kp-fw` pin the training DR ranges to one value, `--no-bam`
-falls back to the XML PD actuators.
+**The Lazy Duck Problem** is the name used here for behavioral stagnation in which a policy collects reward, or avoids cost, while failing the physical task.
 
-### Backlash variants
+Typical observed patterns in the current logs:
 
-Every main task has a **Backlash** twin that trains on a model with ±1° of gear
-play (2° total) in series with each of the 14 servo joints: insert `-Backlash`
-before `MicroDuck` in the task id, e.g. `Mjlab-Velocity-Flat-Backlash-MicroDuck`.
+- robots spawn near a stand or sit pose, then fall,
+- mean trunk height drops toward ~0.04–0.08 m,
+- tilt rises toward 50–80°,
+- standing fraction stays at or near 0,
+- recoveries stay at 0 on most from-scratch runs,
+- mean reward can still rise because pose, height, and upright terms increase even when the independent 3 s stand test never succeeds.
 
-The backlash is modeled properly for sim2real: each servo gets an unactuated
-`passive_<joint>_backlash` hinge, and because the real encoder sits on the
-output side of the play, both the firmware PD emulation
-(`BacklashEncoderBamActuator`) and the `joint_pos`/`joint_vel` observations
-read *through* the backlash (`qpos[servo] + qpos[backlash]`). Observation and
-action dims are unchanged, so ONNX export and the runtime need no changes.
-See `src/mjlab_microduck/tasks/backlash.py`.
+A correctly standing robot at near-zero commanded velocity is successful. Successful standing is **not** counted as laziness.
 
-## Actuator model
+---
 
-All tasks use the [BAM](https://github.com/Rhoban/bam) M6 actuator model for
-the Dynamixel XL330 (voltage control law, back-EMF, Coulomb/Stribeck/load-dependent
-friction), with per-env domain randomization on battery voltage, voltage sag
-under load, command delay, and friction magnitude
-(`FrictionDRBamActuator` in `src/mjlab_microduck/actuator/`).
+## Behavioral stagnation and reward exploitation
 
-The robot mixes two servo variants, each with its own BAM model:
+Reward exploitation here means optimizing the logged return without producing the intended behavior.
 
-| joints | servo | BAM motor |
-|---|---|---|
-| left/right `hip_pitch`, left/right `knee`, `neck_pitch` | XL330-M288-T **metal gears**, ROBOTIS V4 firmware | `xl330m288t-MG` m6, includes the **1 A supply current limit** the firmware enforces in position control (duck-control `CURRENT_LIMIT_MA`) |
-| all others | XL330-M288-T plastic gears | `xl330` m6, no current limit |
+Documented mechanisms in the original VelStand recipe, taken from the task configuration and `REWARD_SYSTEM_ANALYSIS.md`:
 
-The split is `METAL_GEAR_JOINTS_EXPR` / `per_joint_motors` in
-`robot/microduck_constants.py`. Both variants stay **one** BAM actuator group with
-per-joint parameters (`src/mjlab_microduck/bam_servos.py`): a BAM actuator owns the
-battery (per-env voltage, sag from the sum of its joints' torques), so two groups
-would give the joints two uncorrelated batteries each seeing only part of the load.
-Metal gears are the default: the production robots have them on those 5 joints,
-and metal-gear policies also run on all-plastic robots. To train with plastic gears
-on every joint (the previous setup), prefix the command:
+- `upright_progress` and `height_progress` pay for **changes**. Holding a fallen pose pays 0 from those terms.
+- From-scratch VelStand keeps `fallen_tax` and `recovery_success` at weight 0 until iteration 1200.
+- During that window, lying still can avoid attempt costs.
+- After iteration 1200, the original recipe applies a fallen tax of −0.5 and a one-shot recovery bounty of +10.
 
-```bash
-MICRODUCK_PLASTIC_GEARS=1 uv run train <TASK_ID> ...   # also forwarded with --hf-jobs
-uv run scripts/infer_policy.py --plastic-gears ...      # matching CPU rehearsal
-```
+Experiment B shortens the fallen timeout. Experiments C and D add shaping or an inactivity penalty. Those treatments are implemented. Multi-seed long comparisons are still pending.
 
-The metal-gear model comes from BAM branch `xl330m288t-mg-rl` (pinned in
-`pyproject.toml`); its identification is documented in BAM
-(`docs/identification/current_limit.rst` on branch `xl330m288t-mg`).
+DuckLab’s overview page flags “reward rose without measured physical improvement” as a **hypothesis**, not as a proven treatment effect.
 
-At this scale — tiny servos driving a ~800 g biped — actuator fidelity is most
-of the sim2real gap, which is why the actuator is modeled down to its voltage
-control law instead of an ideal PD.
+<p align="center">
+  <img src="assets/graphs/standing-performance.png" alt="Standing reward terms versus independent standing fraction" width="92%" />
+</p>
+<p align="center"><em>Top: standing-related reward terms on Experiment B StandUp run <code>2026-12-27_10-14-16</code>. Bottom: independent standing fraction on live run <code>2026-12-27_11-14-13</code> stayed near 0 while height remained ~0.07 m and tilt stayed high.</em></p>
 
-## Robot models
+---
 
-MJCF models live in `src/mjlab_microduck/robot/microduck/` and are exported
-from Onshape with [onshape-to-robot](https://github.com/Rhoban/onshape-to-robot),
-one `config_mjcf_*.json` per model:
+## Artificial Laziness Index
 
-| XML | Used by |
+The observational definition used by `research_baseline` is:
+
+\[
+\mathrm{ALI} = \frac{\text{unsuccessful inactive time}}{\text{total evaluated time}}
+\]
+
+A second quantity is also logged:
+
+\[
+\mathrm{ALI}\mid\text{unsuccessful} = \frac{\text{unsuccessful inactive time}}{\text{unsuccessful time}}
+\]
+
+Inactivity is classified only when the robot is unsuccessful **and** body linear speed \(< 0.025\) m/s **and** mean absolute servo speed \(< 0.35\) rad/s.
+
+ALI is an observational metric. It is **not** claimed as a novel published index. Related ideas exist in the reward-hacking and idle-policy literature.
+
+On the longer from-scratch runs inspected for this README, ALI was approximately 0 because the robots were moving while unsuccessful, not because they had learned to stand.
+
+---
+
+## Mathematical foundations
+
+The trainer uses the PPO and GAE implementation in rsl_rl. DuckLab does not replace that math.
+
+### Markov decision process
+
+The environment is treated as an MDP with continuous observations and actions. At control step \(t\), the policy samples \(a_t \sim \pi_\theta(\cdot \mid s_t)\), the simulator advances 0.02 s, and the reward manager returns a scalar \(r_t\).
+
+Discounted return:
+
+\[
+G_t = \sum_{k=0}^{\infty} \gamma^k r_{t+k}, \qquad \gamma = 0.99
+\]
+
+mjlab scales each reward term by the control timestep when `scale_by_dt=True`:
+
+\[
+r_t = \Delta t \sum_i w_i R_i(s_t), \qquad \Delta t = 0.02
+\]
+
+### PPO clipped objective
+
+Schulman et al., 2017:
+
+\[
+\rho_t = \frac{\pi_\theta(a_t\mid s_t)}{\pi_{\theta_{\mathrm{old}}}(a_t\mid s_t)}
+\]
+
+\[
+L^{\mathrm{CLIP}}(\theta) = \mathbb{E}_t\big[\min(\rho_t A_t,\ \mathrm{clip}(\rho_t, 1-\varepsilon, 1+\varepsilon) A_t)\big]
+\]
+
+VelStand / StandUp settings used by this stack:
+
+| Quantity | Value |
 |---|---|
-| `robot_walk.xml` | Velocity (stripped trunk/head contacts — falling is cheap) |
-| `robot_groundcontact.xml` | VelStand, StandUp, SitStand, GroundPick, BallKick, Roulade (curated collision set for the parts that touch the floor — body can physically lie on the ground; formerly `robot_allcollisions.xml`) |
-| `robot_groundcontact_rollers.xml` | Roller tasks (passive wheels) |
-| `robot_allcollisions.xml` | True full-collision model — every part has a collision geom. No task uses it yet |
-| `robot_*_backlash.xml` | Backlash task variants (generated by `add_backlash.py`) |
+| Clip \(\varepsilon\) | 0.2 |
+| Entropy coefficient | 0.01 |
+| Value loss coefficient | 1.0 |
+| Learning rate | \(10^{-3}\), adaptive KL schedule |
+| Desired KL | 0.01 |
+| Epochs / minibatches | 5 / 4 |
+| Max grad norm | 1.0 |
+| Steps per env per iteration | 24 |
 
-`scene*.xml` files wrap the robots with a floor + keyframes (STAND/SIT/FOLD)
-for quick viewing and for `infer_policy.py`.
+### Generalized Advantage Estimation
 
-<!-- IMAGE — side-by-side render: walk model vs rollers model (or a collision-geom
-     visualization). One image here makes the model-variant story instant. -->
+Schulman et al., 2016, with \(\lambda = 0.95\):
 
-## Project structure
+\[
+\delta_t = r_t + (1-d_t)\,\gamma V(s_{t+1}) - V(s_t)
+\]
 
-```
-src/mjlab_microduck/
-├── robot/
-│   ├── microduck/                    # MJCF exports, export configs, scenes, add_backlash.py
-│   └── microduck_constants.py        # robot cfgs, HOME frame, BAM actuator cfg
-├── actuator/friction_dr_bam.py       # BAM + friction DR + backlash encoder feedback
-├── tasks/
-│   ├── __init__.py                   # task registration (base + backlash variants)
-│   ├── mdp.py                        # rewards, events, observations, custom classes
-│   ├── backlash.py                   # make_backlash_variant() env-cfg wrapper
-│   └── microduck_*_env_cfg.py        # one cfg module per task family
-├── train_cli.py                      # `train` script (identical to mjlab's)
-├── train_hook.py                     # intercepts `train ... --hf-jobs`
-└── hf_jobs.py                        # Hugging Face Jobs submission
-```
+\[
+A_t = \delta_t + (1-d_t)\,\gamma\lambda A_{t+1}
+\]
 
-Conventions worth knowing:
+Timeouts bootstrap through rsl_rl’s `time_outs` path. True failures do not.
 
-- The observation layout is shared across every policy (61-dim actor obs:
-  48 proprioception + commands `[twist(3), head_pose(4), body_pose(6)]`), which
-  is what makes runtime policy hot-swapping possible. Envs that don't use a
-  command slot zero-pad it rather than dropping it.
-- Unactuated joints are all named `passive_*` (roller wheels, backlash
-  hinges); actuators, joint observations and pose rewards select servo joints
-  with `^(?!passive_).*`.
-- Domain-randomization toggles are `ENABLE_*` booleans at the top of each
-  env cfg file.
-- Joint layout (14 servos): 0–4 left leg (hip_yaw, hip_roll, hip_pitch, knee,
-  ankle), 5–8 neck/head (neck_pitch, head_pitch, head_yaw, head_roll),
-  9–13 right leg.
-- The exporter bakes the observation normalizer into the ONNX graph — always
-  deploy ONNX produced by `scripts/export.py`, never a hand-converted
-  checkpoint, or the policy sees unnormalized observations at runtime.
+### Reward shaping
 
-[AGENTS.md](AGENTS.md) documents the env-building workflow and the reward-design
-rules learned across the project (also aimed at AI coding agents working in
-this repo).
+Ng, Harada, and Russell (1999) give the potential form
 
-## Publishing a policy
+\[
+F(s,s') = \gamma \Phi(s') - \Phi(s)
+\]
 
-`uv run publish` puts a policy on the Hugging Face Hub in the shape the robot's
-daemon loads: one `policy.onnx` with the observation normalizer baked in, a
-`manifest.json` following schema 2 of the
-[microduck policy manifest](https://github.com/pollen-robotics/microduck/blob/main/docs/policy-manifest.md),
-and a README saying how to run it. Anyone with a microduck can then install it
-with one command, no daemon release needed.
+Original VelStand already contains undiscounted progress terms \(\Delta\cos\theta\) and \(\Delta\min(z, 0.115)\). Experiment C adds a bounded Ng-style potential
 
-```bash
-# From a wandb run — exports through the one safe path, then uploads
-uv run publish --task Mjlab-PoliteBow-Flat-MicroDuck \
-    --wandb-run-path <entity/project/run_id> --checkpoint 3000 \
-    --repo <user>/microduck-polite-bow --kind episodic --duration-s 4.0 \
-    --description "Bows from a two-foot stand and comes back up."
+\[
+\Phi(s) = \mathrm{clip}(z/0.115, 0, 1)\cdot \mathrm{clip}(\cos\theta, 0, 1)
+\]
 
-# From an ONNX you already exported (validated, not re-exported)
-uv run publish --onnx output.onnx --repo <user>/microduck-flamingo \
-    --kind perpetual --unwind-s 1.5 --twist-help "[flag, side, 0]"
+with \(\gamma = 0.99\). Baseline A leaves that term off.
 
-# A new gait for a slot
-uv run publish --onnx output.onnx --repo <user>/microduck-my-walk --kind perpetual --slot walk
+Further notes live in [`MATHEMATICAL_FOUNDATIONS.md`](MATHEMATICAL_FOUNDATIONS.md).
 
-# Ship a rollout video too: uploaded as replay.mp4, which the Hub's replay widget plays.
-# scripts/render_policy.py renders headless with scripted commands (velstand, kick-right,
-# kick-left; Linux needs MUJOCO_GL=egl); for another task, `uv run play <task> --video ...`
-# records the viewer run into <run>/videos/play/.
-MUJOCO_GL=egl uv run scripts/render_policy.py kick-right output.onnx media/kick.mp4
-uv run publish --onnx output.onnx --repo <user>/microduck-kick --kind episodic --duration-s 0.5 \
-    --video media/kick.mp4
+---
 
-# A remix (warm-started / fine-tuned from someone's published policy): name the parent so the
-# model card sets `base_model` and the Hub links the two
-uv run publish --onnx output.onnx --repo <user>/microduck-deep-bow --kind episodic --duration-s 5.0 \
-    --base-model <owner>/microduck-polite-bow
+## Original Microduck implementation
 
-# See what would be uploaded without touching the Hub
-uv run publish --onnx output.onnx --repo <user>/microduck-bow --kind episodic --duration-s 4.0 --dry-run
-```
+The upstream project is [pollen-robotics/microduck_rl](https://github.com/pollen-robotics/microduck_rl). The committed upstream README is preserved as [`README_MICRODUCK.md`](README_MICRODUCK.md). An earlier backup file, [`README_UPSTREAM.md`](README_UPSTREAM.md), was left unchanged.
 
-Then on a robot:
+Original stack, unchanged as the scientific baseline:
+
+| Item | Original value |
+|---|---|
+| Simulator | MuJoCo Warp via mjlab 1.3.0 |
+| Algorithm | PPO, rsl_rl |
+| Control rate | 50 Hz (`dt=0.005`, decimation 4) |
+| Actor observation | 65-D, layout `mouth-v1` |
+| Actions | 15 joint-position targets |
+| Actuators | BAM voltage-controlled XL330 models |
+| Main tasks | Velocity, StandUp, VelStand, plus skill envs |
+| Cluster default | 4096 environments |
+
+Original commands remain valid:
 
 ```bash
-sudo robotctl policy add polite-bow <user>/microduck-polite-bow   # episodic: length comes from the manifest
-sudo robotctl policy add flamingo <user>/microduck-flamingo --hold 5   # held pose: you pick how long
-sudo robotctl policy load walk <user>/microduck-my-walk                # gait: into the walk slot
-robotctl robot do polite-bow
+uv run list-envs
+uv run train Mjlab-VelStand-Flat-MicroDuck --env.scene.num-envs 64 --agent.max_iterations 5
+uv run train Mjlab-StandUp-Flat-MicroDuck --env.scene.num-envs 64 --agent.max_iterations 5
+uv run play Mjlab-VelStand-Flat-MicroDuck --wandb-run-path <entity/project/run_id>
 ```
 
-What `--kind` means, and what each needs:
+A 5-iteration smoke test at 64 environments is the recommended first check before a long run.
 
-- **episodic** — runs for `--duration-s` and returns itself to a standing pose
-  (kicks, roulade, a bow). Add `--chain` if holding the button should repeat it.
-- **perpetual** — runs until told otherwise. Two shapes:
-  - a **gait** (a new walk or stand): add `--slot walk` (or `stand`) and
-    nothing else; the owner installs it with `robotctl policy load walk <repo>`.
-  - a **held pose** (the flamingo): give `--unwind-s`, how long the daemon
-    drives the idle twist (`--idle`, zeros by default) before handing back to
-    the gait, so the robot is not let go of on one foot. The owner runs it as a
-    one-shot with `policy add ... --hold <seconds>`.
+---
 
-Before anything is uploaded, `publish` checks the graph is `[1,61] -> [1,14]`
-(a 51-D legacy policy is refused with a message), runs it on plausible inputs
-and refuses NaNs or a constant output, fills the `training` block from git and
-wandb (task, commit, branch, dirty flag, run, checkpoint), and refuses to
-overwrite an existing `.onnx` in the repo without `--force`. Repos are created
-private; `--no-private` for public, `--tag v1` to tag the revision.
+## Modifications and contributions
 
-Only constant-command policies are publishable this way. Phase-driven moves
-(the ground pick) and the posture-flag sit↔stand are driven by the daemon
-itself and live in the official set, `pollen-robotics/microduck-policies`.
+DuckLab’s current framework is `src/mjlab_microduck/research_baseline/` plus `src/mjlab_microduck/ducklab/`. Original task configuration files were not rewritten for documentation.
 
-## Tests
+Contributions in this tree:
+
+| Contribution | Status |
+|---|---|
+| Independent standing / fall / recovery metrics | Implemented |
+| ALI logging | Implemented |
+| Experiments A–F | Implemented |
+| Read-only live viewer of the training envs | Implemented |
+| Compact visual population grid | Implemented |
+| DuckLab dashboard and launcher | Implemented |
+| TensorBoard discovery and optional W&B | Implemented |
+| Multi-seed long A–E study | Planned |
+| Hardware deployment of a new research policy | Planned |
+
+The live viewer copies `qpos` / `qvel` from the training environments and renders them in a passive MuJoCo window. It does not call `env.step`.
+
+---
+
+## Experimental versions
+
+| Version | Location | What it added | Status |
+|---|---|---|---|
+| Original | `src/mjlab_microduck/tasks/` | Full Microduck recipe | Baseline |
+| V1 | `Mjlab-FiveStar-Flat-MicroDuck` | Four posture milestone bonuses on StandUp | Frozen |
+| V2 | `Mjlab-V2-{Balance,Rise,Recovery}-MicroDuck` | Fixed reset mixes, 10 s episodes, stability / success rewards | Frozen |
+| V3 | `Mjlab-V3-{Balance,Rise,Recovery,Motion}[Control]-MicroDuck` | Treatment vs control; inactivity and physical-success terms | Frozen |
+| Current | `research_baseline` + DuckLab | A–F protocol, live observer, independent metrics | Active research framework |
+
+V1 notes: [`README-research.md`](README-research.md), [`README-training.md`](README-training.md).  
+V2 notes: [`README-V2.md`](README-V2.md).  
+V3 notes: [`README_UPSTREAM.md`](README_UPSTREAM.md).
+
+V2 logged `Episode_Reward/research_v2_success = 0` for the entire 1000-iteration Balance run, even though mean reward reached 53.64. That is a direct example of reward rising without the V2 success event firing.
+
+---
+
+## System architecture
+
+```mermaid
+flowchart LR
+  subgraph Train["Training process"]
+    PPO["rsl_rl PPO"]
+    ENV["mjlab Warp envs"]
+    MET["Physical metrics + ALI"]
+    SNAP["SnapshotHub qpos/qvel"]
+    PPO --> ENV
+    ENV --> MET
+    ENV --> SNAP
+  end
+
+  subgraph Observe["Read-only observers"]
+    VIEW["Native MuJoCo viewer"]
+    DASH["DuckLab dashboard :8080"]
+    TB["TensorBoard events"]
+  end
+
+  SNAP --> VIEW
+  MET --> DASH
+  PPO --> TB
+  TB --> DASH
+```
+
+```mermaid
+flowchart TD
+  A["uv sync"] --> B["Smoke test 64 envs x 5 iters"]
+  B --> C{"Task family"}
+  C --> D["Original uv run train TASK"]
+  C --> E["research_baseline A-E"]
+  C --> F["V1 / V2 / V3 frozen tasks"]
+  E --> G["Headless or live viewer"]
+  G --> H["Checkpoints every 250 iters"]
+  H --> I["Independent eval F"]
+  I --> J["Physical success, not reward alone"]
+```
+
+---
+
+## Neural network, observations, and actions
+
+Actor and critic are ELU MLPs with hidden sizes `(512, 256, 128)` and observation normalization.
+
+Actor observation, 65-D, from [`src/mjlab_microduck/layout.py`](src/mjlab_microduck/layout.py):
+
+```text
+[ang vel 3 | projected gravity 3 | joint pos 15 | joint vel 15 | last action 15 |
+ twist 3 | head pose 4 | body pose 6 | mouth 1]
+```
+
+Actions are 15 joint-position targets in actuator order, mouth at index 9.
+
+The critic is privileged. Current StandUp evaluation printed a 78-D critic group; VelStand evaluation printed 80-D. Legacy Hub policies remain 61-D → 14 actions and are mapped at evaluation time.
+
+<p align="center">
+  <img src="assets/screenshots/robot-closeup.png" alt="Close-up of a standing Microduck from the official VelStand policy render" width="80%" />
+</p>
+<p align="center"><em>Close-up from an official <code>pretrained/velstand.onnx</code> render on 27 December 2026. This is the deployed-style policy, not a from-scratch DuckLab checkpoint.</em></p>
+
+---
+
+## Rewards, termination, and skills
+
+### Standing detector used by research metrics
+
+A frame counts as standing only when all of the following hold:
+
+- \(\lvert z - 0.115\rvert \le 0.025\) m
+- tilt \(\le 15^\circ\)
+- both feet in contact
+- body linear speed \(\le 0.15\) m/s and angular speed \(\le 0.80\) rad/s
+- mean \(\lvert\dot q\rvert \le 1.50\) rad/s
+
+A 3 s continuous hold is tracked separately. Instantaneous standing at spawn is not a hold and is not recovery.
+
+### StandUp
+
+Episode length 6.0 s. Target trunk height `STAND_Z = 0.115` m. StandUp has no `fallen_too_long` termination. Failure is timeout or `nan_state`.
+
+### VelStand
+
+Walking plus protective fall and recovery in one policy. Active fallen timeout is 8.0 s. Fallen gate: \(z < 0.08\) m or tilt \(> 40^\circ\). `fell_over` at 70° is disabled later in the from-scratch schedule.
+
+### Recovery definition
+
+A reset into a standing pose is **not** recovery. Genuine recovery is a fallen-to-standing transition inside one episode.
+
+### Skills covered by the original task registry
+
+Standing, balancing, recovery, locomotion, sit-stand, ground pick, kicks, rollers, and other Microduck skills remain available through `uv run list-envs`. DuckLab’s research trainer currently exposes `standup` and `velstand`.
+
+<p align="center">
+  <img src="assets/gifs/standing.gif" alt="Official VelStand policy standing in MuJoCo" width="70%" />
+</p>
+<p align="center"><em>Standing GIF from the official VelStand ONNX render. From-scratch DuckLab runs in the current logs did not produce a sustained stand.</em></p>
+
+<p align="center">
+  <img src="assets/gifs/recovery.gif" alt="Microduck falling during an original StandUp training recording" width="70%" />
+</p>
+<p align="center"><em>Falling clip from original StandUp training video <code>rl-video-step-32000.mp4</code>. The robot is seated, then tips over. A successful recovery GIF from from-scratch training is still pending.</em></p>
+
+---
+
+## GPU-parallel training and population controls
+
+Training ducks and visible ducks are independent.
+
+- `--num-envs` sets the PPO population.
+- `--display-envs` sets how many robots the live viewer draws.
+- If visible ducks exceed training ducks, the trainer clamps the viewer.
+
+Verified live visualization runs exist for 32, 70, and 100 training ducks. The CLI also accepts 256 and 512; those counts were parse-checked for this README. A 512-env live run was **not** executed while writing this document.
+
+Laptop default in `research_baseline` is 256 training environments. 4096 remains the cluster default and is a poor fit for the 6 GiB RTX 4050 used here.
+
+Dynamic population management in the current launcher:
+
+- training count, visible count, episode length, recovery timeout, experiment, and task are editable,
+- visible count is no longer limited to 1 / 4 / 8,
+- the viewer reframes from the visible grid.
+
+---
+
+## Live camera, launcher, and dashboard
+
+<p align="center">
+  <img src="assets/screenshots/live-training.png" alt="Early live training viewer with a sparse duck population" width="92%" />
+</p>
+<p align="center"><em>Early live viewer. Overlay: iteration 9/6000, height 0.046 m, tilt 81.9°, standing fraction 0.000, falls 112.</em></p>
+
+Start the dashboard and launcher:
 
 ```bash
-uv run --with pytest pytest tests/
+./scripts/start_ducklab.sh
+./scripts/start_launcher.sh
 ```
 
-CPU-only config-invariant and reward-function regression tests — they lock in
-joint-index mappings, reward sign conventions, and NaN guards.
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
-## Related projects
+<p align="center">
+  <img src="assets/screenshots/training-launcher.png" alt="DuckLab training launcher page" width="92%" />
+</p>
+<p align="center"><em>Training launcher after the 12-iteration capture run. Missing live physical snapshots are shown as unavailable.</em></p>
 
-- [microduck](https://github.com/pollen-robotics/microduck) — the Microduck project home, including the onboard runtime that runs the exported policies
-- [mjlab](https://github.com/mujocolab/mjlab) — the training framework (MuJoCo Warp + rsl_rl)
-- [BAM](https://github.com/Rhoban/bam) — better actuator models, by Rhoban
+<p align="center">
+  <img src="assets/screenshots/analytics-dashboard.png" alt="DuckLab learning analytics for a 1508-iteration StandUp run" width="92%" />
+</p>
+<p align="center"><em>Learning analytics for <code>rb_B_standup/2026-12-27_10-14-16</code>. Mean reward oscillated; that curve is not a standing-success curve.</em></p>
 
-## License
+Dashboard pages:
 
-The code in this repository is licensed under the Apache License 2.0. See the [LICENSE](LICENSE) file for details.
+1. Training Launcher  
+2. Overview  
+3. Live Training  
+4. Learning Analytics  
+5. Physical Intelligence  
+6. Recovery Intelligence  
+7. Artificial Laziness  
+8. Hardware Monitor  
+9. Research Experiments  
 
-The 3D model files (the `.stl` meshes in `src/mjlab_microduck/robot/microduck/assets/`
-and `src/mjlab_microduck/robot/xl330_test_bench/assets/`) are licensed under
-[Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)](https://creativecommons.org/licenses/by-nc-sa/4.0/).
-See [LICENSE-MODELS.md](LICENSE-MODELS.md) for the exact scope and attribution.
+Live viewer controls, from [`LIVE_TRAINING_GUIDE.md`](LIVE_TRAINING_GUIDE.md):
+
+| Input | Action |
+|---|---|
+| W / A / S / D | Move camera |
+| Q / E | Camera down / up |
+| Shift | Faster camera |
+| Mouse drag / scroll | Rotate / zoom |
+| Left click | Select and follow a duck |
+| F | Close-up on the selected duck |
+| N / B | Next / previous duck |
+| G | Population view |
+| R | Reset camera |
+| 1 / 2 / 3 / 4 | Close-up / third-person / top / population |
+| P | Pause / resume training |
+| M | Maximize window |
+| Esc | Stop training and save |
+
+The dashboard stays on CPU and does not allocate training VRAM.
+
+---
+
+## TensorBoard and Weights & Biases
+
+Default research training is offline / local. TensorBoard event files are written under `logs/`.
+
+```bash
+uv run tensorboard --logdir logs
+```
+
+DuckLab discovers historical runs under `logs/` automatically.
+
+Online W&B is opt-in and uses an already authenticated account. Credentials are not printed.
+
+```bash
+DUCKLAB_WANDB_ONLINE=1 ./scripts/research_baseline/train_baseline.sh --smoke
+```
+
+---
+
+## Hardware and optimization
+
+Measured on the machine used for this README:
+
+| Item | Value |
+|---|---|
+| GPU | NVIDIA GeForce RTX 4050 Laptop GPU |
+| VRAM | 6141 MiB |
+| Driver / CUDA UMD | 620.73 / 13.5 |
+| Idle sample during docs | 9 MiB, 0% util |
+| Live 32-env capture sample | 236 MiB used |
+| User live screenshots | 517 MiB and 326 MiB reported in the overlay |
+
+Monitor GPU utilization with:
+
+```bash
+watch -n 2 nvidia-smi
+nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv
+```
+
+Optimization notes that are already part of the stack:
+
+- Warp parallel environments,
+- 24 steps per env per PPO iteration,
+- dashboard on CPU,
+- live rendering independent of the PPO thread,
+- laptop env counts below the 4096 cluster default.
+
+A full throughput A/B between dashboard-on and dashboard-off was **not** repeated while writing this README.
+
+---
+
+## Installation
+
+Requires Linux, a CUDA GPU for Warp training, and [uv](https://docs.astral.sh/uv/). Python is pinned to `>=3.12, <3.13`.
+
+```bash
+git clone https://github.com/Tahsinnazar/DuckLab-Reinforcement-Learning-for-Autonomous-Bipedal-Robots.git
+cd DuckLab-Reinforcement-Learning-for-Autonomous-Bipedal-Robots
+uv sync
+uv sync --extra ducklab
+```
+
+If this checkout is already local, start from the repository root and run `uv sync`.
+
+Verify the registry:
+
+```bash
+uv run list-envs
+```
+
+---
+
+## Execution
+
+All commands below were inspected against the current CLI. `--num-envs` values 32, 70, 100, 256, and 512 parse successfully. Live visualization was previously run at 32, 70, and 100.
+
+### Original baseline
+
+```bash
+uv run train Mjlab-StandUp-Flat-MicroDuck --env.scene.num-envs 64 --agent.max_iterations 5
+uv run train Mjlab-VelStand-Flat-MicroDuck --env.scene.num-envs 64 --agent.max_iterations 5
+```
+
+### Research smoke test
+
+```bash
+./scripts/research_baseline/train_baseline.sh --smoke
+```
+
+### Experimental training
+
+```bash
+./scripts/research_baseline/train_baseline.sh --num-envs 256 --max-iterations 1000 --seed 0
+./scripts/research_baseline/train_fast_reset.sh --fallen-timeout 0.5 --seed 0
+uv run python -m mjlab_microduck.research_baseline train --experiment C --seed 0
+uv run python -m mjlab_microduck.research_baseline train --experiment D --seed 0
+uv run python -m mjlab_microduck.research_baseline train --experiment E --seed 0
+```
+
+### Population sizes
+
+```bash
+./scripts/research_baseline/train_live.sh --experiment B --task standup --num-envs 32 --display-envs 32 --max-iterations 10000 --seed 0
+./scripts/research_baseline/train_live.sh --experiment B --task standup --num-envs 70 --display-envs 70 --max-iterations 10000 --seed 0
+./scripts/research_baseline/train_live.sh --experiment B --task standup --num-envs 100 --display-envs 50 --max-iterations 10000 --seed 0
+./scripts/research_baseline/train_baseline.sh --num-envs 256 --max-iterations 1000 --seed 0
+./scripts/research_baseline/train_baseline.sh --num-envs 512 --max-iterations 1000 --seed 0
+```
+
+Visible ducks stay independent:
+
+```bash
+./scripts/research_baseline/train_live.sh --experiment B --task standup --num-envs 100 --display-envs 16 --max-iterations 10000 --seed 0
+```
+
+### Live visualization
+
+```bash
+./scripts/research_baseline/train_live.sh --experiment A --task velstand --num-envs 8 --display-envs 4 --max-iterations 50 --seed 0
+```
+
+### Analytics dashboard
+
+```bash
+./scripts/start_ducklab.sh
+# then open http://127.0.0.1:8080
+```
+
+### Frozen V1–V3
+
+```bash
+bash scripts/research/train.sh custom 64 5
+bash scripts/research_v2/train.sh Balance --agent.max_iterations 5
+bash scripts/research_v3/train.sh Motion --agent.max_iterations 5
+```
+
+### Evaluate trained models
+
+```bash
+./scripts/research_baseline/eval_pretrained.sh pretrained/velstand.onnx
+./scripts/research_baseline/eval_pretrained.sh pretrained/alpha_stand.onnx --task standup
+./scripts/research_baseline/eval_checkpoint.sh logs/rsl_rl/rb_B_standup/2026-12-27_10-14-16/model_1508.pt --task standup
+```
+
+A short verification eval of `pretrained/alpha_stand.onnx` on 27 December 2026, 4 envs × 40 steps, recorded `standing_frac_final = 1.0`, median height 0.115 m, and 2 genuine recoveries. That short rollout is a command check, not a replacement for the longer evaluation in [`RESEARCH_RESULTS.md`](RESEARCH_RESULTS.md).
+
+### Resume from checkpoints
+
+```bash
+./scripts/research_baseline/resume.sh logs/rsl_rl/rb_B_standup/2026-12-27_10-14-16/model_1500.pt \
+  --experiment B --task standup --num-envs 32 --max-iterations 10000
+```
+
+Resume continues the loaded iteration. It is not a warm start.
+
+Original mjlab resume remains:
+
+```bash
+uv run train Mjlab-StandUp-Flat-MicroDuck --agent.load-checkpoint model_XXXX.pt --agent.resume True
+```
+
+### Training demonstration video
+
+The original StandUp training recording is stored at [`assets/videos/training-demo.mp4`](assets/videos/training-demo.mp4). GitHub Markdown cannot always play MP4 inline, so the falling GIF above is the preview.
+
+Official pretrained VelStand evaluation render: [`assets/videos/pretrained-velstand-eval.mp4`](assets/videos/pretrained-velstand-eval.mp4).
+
+**Pending media.** `assets/gifs/parallel-training.gif` was not captured. This Wayland session blocked live-window recording, and a still screenshot is not a substitute for an animated population GIF. The population still is in `assets/screenshots/population-training.png`.
+
+### Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| `uv run train` starts the wrong program | Use this repo’s environment; the `train` console script is intentionally provided here |
+| CUDA device count 0 on ARM | Use the repo’s aarch64 torch CUDA routing; see `AGENTS.md` |
+| GPU out of memory | Lower `--num-envs`; 4096 is the cluster default |
+| Live window missing decorations | `train_live.sh` selects the X11 GLFW backend |
+| Dashboard metrics `unavailable` | Older runs lack DuckLab physical snapshots |
+| Reward up, robot down | Read standing fraction, height, tilt, recoveries, and ALI |
+| Resume jumped curricula | Cross-task loads need `MICRODUCK_WARM_START=1` |
+| ONNX works in play, fails on robot | Export with `scripts/export.py` so the normalizer is baked in |
+
+---
+
+## Experimental results
+
+All numbers below were read from local TensorBoard events, `research_metrics.json`, DuckLab CSV files, or evaluation JSON. They are **not** a completed multi-seed study.
+
+<p align="center">
+  <img src="assets/graphs/reward-progression.png" alt="Mean reward curves from TensorBoard" width="92%" />
+</p>
+<p align="center"><em>Mean reward from TensorBoard. V2 Balance reached 53.64 while its success term stayed 0. Reward scale also differs across tasks.</em></p>
+
+<p align="center">
+  <img src="assets/graphs/training-throughput.png" alt="Training throughput from TensorBoard" width="92%" />
+</p>
+<p align="center"><em>Throughput from <code>Perf/total_fps</code>. Live-capable Experiment B StandUp ran near 400–800 steps/s. Headless V2 Balance exceeded 7000 steps/s.</em></p>
+
+### Mean reward, losses, and throughput
+
+| Run | Last iteration | Mean reward first → last | Value loss last | Entropy last | FPS last |
+|---|---:|---|---:|---:|---:|
+| Original StandUp `2026-12-25_19-48-49` | 1345 | −0.104 → 34.451 | 0.0165 | 1.861 | 1121 |
+| V1 FiveStar `2026-12-25_16-18-53` | 499 | 1.229 → 16.991 | 0.0711 | 17.969 | 6289 |
+| V2 Balance `2026-12-25_16-41-00` | 999 | 2.079 → 53.645 | 0.0110 | 16.988 | 7324 |
+| V3 Motion `2026-12-25_19-17-33` | 1407 | −7.523 → 11.555 | 0.2506 | 14.177 | 4484 |
+| Baseline A VelStand `2026-12-27_09-53-19` | 244 | 0.063 → 21.275 | 0.2550 | 21.834 | 2826 |
+| Experiment B StandUp `2026-12-27_10-14-16` | 1508 | −9.432 → 7.256 | 0.0150 | 7.961 | 560 |
+| Experiment B StandUp `2026-12-27_10-13-42` | 1149 | −9.302 → 3.822 | 0.0213 | 12.699 | 444 |
+
+Surrogate loss stayed near −0.01 to −0.05 on these runs. Entropy fell on StandUp runs and stayed high on the short VelStand A run.
+
+### Standing reward versus standing success
+
+| Run | `standing_composite` last | Independent standing fraction | 3 s hold ever | Height mean | Tilt mean |
+|---|---:|---:|---:|---:|---:|
+| Original StandUp `19-48-49` | 1.591 | not logged in research metrics | not logged | not logged | not logged |
+| V2 Balance | 1.418 | V2 success term 0.000 | not logged | not logged | not logged |
+| A VelStand `09-53-19` | n/a | 0.000 | 0.000 | 0.044 m | 75.2° |
+| B StandUp `10-14-16` | 0.492 | 0.000 | 0.000 | 0.078 m | 52.8° |
+| B StandUp `10-13-42` | 0.976 | 0.000 | 0.000 | 0.108 m | 28.7° |
+| Live vis 100 | n/a | 0.010 last snapshot | 0.000 | 0.071 m | 50.2° |
+
+Original StandUp reward and `standing_composite` rose substantially. Independent research standing metrics were **not** stored for that 25 December run, so this README does **not** claim that the original StandUp policy solved the 3 s stand test. The training video at step 32000 still shows a seated robot that later falls.
+
+### Recovery, ALI, falls, and action penalties
+
+| Run | Recoveries | Falls | ALI | `action_rate_l2` last |
+|---|---:|---:|---:|---:|
+| A VelStand `09-53-19` | 0 | 6300 | 0.000 | −0.263 |
+| B StandUp `10-14-16` | 0 | 8148 | \(9.5\times 10^{-6}\) | −3.302 |
+| B StandUp `10-13-42` | 6 | 7008 | \(2.3\times 10^{-6}\) | −4.879 |
+| Live vis 100 | 0 | 1503 | 0.000 | n/a |
+
+Six recovery events on `10-13-42` are logged. The last standing fraction on that run was still 0.0, and the 3 s hold was never achieved. Those six events are not a recovered standing policy.
+
+### Pretrained evaluation, from `RESEARCH_RESULTS.md`
+
+`pretrained/alpha_stand.onnx` on StandUp, 8 envs × 300 steps:
+
+| Quantity | Value |
+|---|---|
+| Height mean / p50 | 0.1147 / 0.1159 m |
+| Tilt mean / p50 | 2.65° / 1.04° |
+| Standing criteria pass rate | 0.923 |
+| 3 s hold ever | 1.0 |
+| Genuine recoveries | 6 |
+| ALI | 0.00083 |
+
+`pretrained/velstand.onnx` keeps height near the stand envelope while walking, and fails the both-feet / low-speed stand test on most walking frames. That is expected: the standing detector is a stand test.
+
+### GPU
+
+| Sample | GPU util | VRAM used |
+|---|---|---|
+| Idle during documentation | 0% | 9 MiB / 6141 MiB |
+| Live 32-env capture | sampled 0% between steps | 236 MiB |
+| Launcher screenshot after capture | 0% | 327 MiB reported by the dashboard |
+
+Long-run GPU utilization time series were **not** stored in the inspected TensorBoard files.
+
+### How to read these results
+
+- Mean reward can rise while the robot is fallen.
+- Standing reward terms can rise while standing fraction stays 0.
+- Official pretrained policies can stand.
+- From-scratch DuckLab runs in the current logs have **not** demonstrated reliable standing or recovery.
+- No treatment in A–E has been shown, with multi-seed statistics, to beat the original baseline.
+
+---
+
+## Limitations
+
+- Current from-scratch logs are short relative to the 4000–6000 iteration budgets recommended for gait and recovery.
+- Most research runs used seed 0 only.
+- Independent physical CSV logs exist for later DuckLab runs; older runs lack them.
+- V2 success reward stayed 0 for 1000 iterations.
+- ALI near 0 on fallen runs means the robots were moving, not that laziness was solved.
+- Live-window GIFs could not be recorded on this Wayland session.
+- 256- and 512-env commands parse; they were not re-benchmarked for this README.
+- Hardware deployment of a new research policy has not been done.
+- The official Hub policies in `pretrained/` are 61-D / 14-action legacy files.
+
+---
+
+## Future research
+
+Planned work, not completed results:
+
+1. Multi-seed long training for experiments A–E with matched transition budgets.
+2. Independent evaluation of every trained checkpoint under the original 8 s timeout.
+3. Recovery-success and time-to-recovery curves with confidence intervals.
+4. Ablation of fast reset versus shaping versus inactivity penalty.
+5. Animated capture of the live population viewer on a session that allows window recording.
+6. Comparison of 32 / 70 / 100 / 256 / 512 env throughput and VRAM on this GPU.
+7. Hardware rehearsal with `scripts/infer_policy.py` after a research policy actually stands.
+
+---
+
+## Project status
+
+| Feature | Status |
+|---|---|
+| Original Microduck training, play, export | Completed upstream |
+| V1 / V2 / V3 experimental tasks | Completed as frozen prototypes |
+| Research baseline A–F | Implemented |
+| Independent physical metrics and ALI | Implemented |
+| Live read-only viewer | Implemented |
+| DuckLab dashboard and launcher | Implemented |
+| Reliable from-scratch standing in current logs | Ongoing / not achieved |
+| Multi-seed treatment study | Planned |
+| Parallel-training GIF | Pending capture |
+| Successful from-scratch recovery GIF | Pending |
+| Paper submission | Not published |
+
+---
+
+## References
+
+1. Schulman, J. et al. *Proximal Policy Optimization Algorithms.* arXiv:1707.06347, 2017.  
+2. Schulman, J. et al. *High-Dimensional Continuous Control Using Generalized Advantage Estimation.* arXiv:1506.02438, 2015.  
+3. Ng, A. Y., Harada, D., Russell, S. *Policy Invariance Under Reward Transformations.* ICML 1999.  
+4. Rudin, N. et al. *Learning to Walk in Minutes Using Massively Parallel Deep Reinforcement Learning.* arXiv:2109.11978, 2021.  
+5. Todorov, E., Erez, T., Tassa, Y. *MuJoCo: A physics engine for model-based control.* IROS 2012.  
+6. [google-deepmind/mujoco](https://github.com/google-deepmind/mujoco)  
+7. [mujocolab/mjlab](https://github.com/mujocolab/mjlab)  
+8. [leggedrobotics/rsl_rl](https://github.com/leggedrobotics/rsl_rl)  
+9. [leggedrobotics/legged_gym](https://github.com/leggedrobotics/legged_gym)  
+10. [pollen-robotics/microduck_rl](https://github.com/pollen-robotics/microduck_rl)  
+11. [pollen-robotics/microduck](https://github.com/pollen-robotics/microduck)  
+12. [Rhoban/bam](https://github.com/Rhoban/bam)
+
+Additional local notes: [`RESEARCH_ANALYSIS.md`](RESEARCH_ANALYSIS.md), [`SOURCE_COMPARISON.md`](SOURCE_COMPARISON.md), [`EXPERIMENT_PROTOCOL.md`](EXPERIMENT_PROTOCOL.md), [`docs/ducklab.md`](docs/ducklab.md).
+
+---
+
+## License and attribution
+
+This repository is derived from [pollen-robotics/microduck_rl](https://github.com/pollen-robotics/microduck_rl).
+
+- Code: Apache License 2.0. See [`LICENSE`](LICENSE).
+- 3D meshes: CC BY-NC-SA 4.0, copyright Pollen Robotics. See [`LICENSE-MODELS.md`](LICENSE-MODELS.md).
+- Please credit Pollen Robotics and the upstream Microduck, mjlab, MuJoCo, rsl_rl, and BAM projects.
+
+The original Microduck README is preserved in [`README_MICRODUCK.md`](README_MICRODUCK.md). The earlier backup [`README_UPSTREAM.md`](README_UPSTREAM.md) was not overwritten.
+
+---
+
+## Citation
+
+This research project has **not** been published as a paper. The following is a proposed citation for the software and notes:
+
+```bibtex
+@misc{ducklab2026lazyduck,
+  title        = {The Lazy Duck Problem: Investigating and Mitigating Behavioral Stagnation in Deep Reinforcement Learning},
+  author       = {DuckLab contributors},
+  year         = {2026},
+  howpublished = {Research software repository},
+  note         = {Unpublished project documentation. Built on pollen-robotics/microduck_rl.}
+}
+```
+
+If you use the upstream Microduck training stack, cite Pollen Robotics and the mjlab / rsl_rl / MuJoCo projects as well.

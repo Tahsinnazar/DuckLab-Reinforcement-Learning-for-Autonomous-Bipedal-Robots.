@@ -1,0 +1,12 @@
+# Microduck
+
+DuckLab research dashboard: `./scripts/start_ducklab.sh` then open http://127.0.0.1:8080. See `docs/ducklab.md`.
+
+# Microduck V3 — experimental prototype
+Extract into existing microduck_rl project. Run `uv run python install_v3.py`, then `python3 scripts/research_v3/dashboard.py` (Ubuntu python3-tk may be needed). Native viewer supplies orbit/pan/zoom; dashboard launches it separately, not embedded. TensorBoard requires installed tensorboard. Terminal shows subprocess output.
+
+Smoke test: `bash scripts/research_v3/train.sh Motion --agent.max_iterations 5` (if CLI rejects duplicate flags, use `uv run train Mjlab-V3-Motion-MicroDuck --env.scene.num-envs 16 --agent.max_iterations 5`). For normal training use `bash scripts/research_v3/train.sh Motion`. Use MotionControl for matched upstream-reward control. View using `bash scripts/research_v3/view.sh Motion 4`. For a compatible official checkpoint use `uv run train Mjlab-V3-Motion-MicroDuck --init-checkpoint /absolute/path/model.pt --env.scene.num-envs 64 --agent.max_iterations 500` after checking checkpoint provenance and compatibility. Official demo uses original VelStand task and matching checkpoint. Never load untrusted PyTorch checkpoints.
+
+Balance/Rise/Recovery use upstream standup with fixed reset mixes. Motion uses upstream VelStand walking/recovery curriculum. No automatic stage advancement or checkpoint transfer between differing architectures. Treatment adds -0.5 unsuccessful inactivity and +1 physical success per second under MJLab default dt scaling. Thresholds provisional; movement alone can evade inactivity penalty, so measure actual task success separately. No claim of novelty: upstream VelStand already implements fallen tax and recovery bounty. Control tasks omit treatment rewards. TensorBoard reward terms are proxies, not independent success rates. Independent episode evaluation and multi-seed experiments remain future work. No GPU runtime validation performed here.
+
+Source review: uploaded Microduck `microduck_velstand_env_cfg.py` (fallen_tax, recovery_success, walking recipe), `microduck_standup_env_cfg.py` (ground_state_mix), `mdp.py` (contact and body velocity fields); MJLab `reward_manager.py` (dt scaling); Microduck Backflip `scripts/eval_backflip.py` (physical gates independent of reward). Original code stays in upstream checkout; this package imports it rather than redistributing it. Preserve upstream licenses. Full eight-repository audit not completed.

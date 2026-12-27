@@ -292,3 +292,41 @@ for _task_id, _make_cfg, _kw, _rl_cfg, _robot_cfg in _BACKLASH_TASKS:
         rl_cfg=_rl_cfg,
         runner_cls=MicroduckOnPolicyRunner,
     )
+
+# BEGIN RESEARCH MILESTONES
+from copy import deepcopy as _research_copy
+from mjlab_microduck.research.five_star_env_cfg import make_five_star_env_cfg
+_research_rl = _research_copy(MicroduckStandUpRlCfg)
+_research_rl.experiment_name = 'microduck_five_star'
+register_mjlab_task(
+    task_id='Mjlab-FiveStar-Flat-MicroDuck',
+    env_cfg=make_five_star_env_cfg(),
+    play_env_cfg=make_five_star_env_cfg(play=True),
+    rl_cfg=_research_rl,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+# END RESEARCH MILESTONES
+
+# BEGIN RESEARCH V2
+from copy import deepcopy as _v2_copy
+from mjlab_microduck.research_v2.env_cfg import make_env as _v2_env
+for _v2_stage in ('Balance', 'Rise', 'Recovery'):
+    _v2_rl = _v2_copy(MicroduckStandUpRlCfg)
+    _v2_rl.experiment_name = 'microduck_v2_' + _v2_stage.lower()
+    register_mjlab_task(task_id='Mjlab-V2-' + _v2_stage + '-MicroDuck',
+        env_cfg=_v2_env(_v2_stage), play_env_cfg=_v2_env(_v2_stage, play=True),
+        rl_cfg=_v2_rl, runner_cls=MicroduckOnPolicyRunner)
+# END RESEARCH V2
+
+# BEGIN RESEARCH V3
+from copy import deepcopy as _v3_copy
+from mjlab_microduck.research_v3.env_cfg import make_env as _v3_env
+for _stage in ('Balance','Rise','Recovery','Motion'):
+    for _treatment in (False,True):
+        _label = _stage if _treatment else _stage+'Control'
+        _rl = _v3_copy(MicroduckVelStandRlCfg if _stage=='Motion' else MicroduckStandUpRlCfg)
+        if _stage == 'Motion':
+            _rl.algorithm.bc_cfg = None
+        _rl.experiment_name = 'microduck_v3_'+_label.lower()
+        register_mjlab_task(task_id='Mjlab-V3-'+_label+'-MicroDuck', env_cfg=_v3_env(_stage,treatment=_treatment), play_env_cfg=_v3_env(_stage,play=True,treatment=_treatment), rl_cfg=_rl, runner_cls=MicroduckOnPolicyRunner)
+# END RESEARCH V3

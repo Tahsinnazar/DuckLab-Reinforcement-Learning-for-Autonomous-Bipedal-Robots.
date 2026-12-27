@@ -55,6 +55,16 @@ train = "mjlab_microduck.train_cli:main"
 duck-body = "mjlab_microduck.sim.body_server:main"
 publish = "mjlab_microduck.publish.cli:main"
 share-training = "mjlab_microduck.publish.training:main"
+ducklab = "mjlab_microduck.ducklab.__main__:main"
+
+[project.optional-dependencies]
+# Dashboard-only. Training jobs stay on the core dependency set.
+ducklab = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "nvidia-ml-py>=12.560",
+]
+
 [tool.ruff]
 src = ["src"]  # Helpful for recognizing first-party imports.
 indent-width = 4
